@@ -32,6 +32,7 @@ class MainWindow(QMainWindow):
         self.objects = []          # список ModelObject
         self._uid_counter = itertools.count()
         self._updating = False
+        self._selected_uid = None  # uid выделенного объекта (для подсветки в 3D)
 
         self._build_ui()
         self._build_menu()
@@ -52,6 +53,7 @@ class MainWindow(QMainWindow):
         self.list_widget = QListWidget()
         self.list_widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.list_widget.itemChanged.connect(self._on_item_changed)
+        self.list_widget.itemSelectionChanged.connect(self._on_list_selection)
         left.addWidget(self.list_widget, 1)
 
         file_row = QHBoxLayout()
@@ -165,9 +167,16 @@ class MainWindow(QMainWindow):
             if not obj.visible or len(obj.mesh.vertices) == 0:
                 continue
             pd = trimesh_to_polydata(obj.mesh)
+            selected = (obj._uid == self._selected_uid)
             self.plotter.add_mesh(pd, color=obj.color, name=str(obj._uid),
                                   smooth_shading=False, show_edges=True,
-                                  edge_color="#4a5058", line_width=1.0)
+                                  edge_color=("#4a5058" if not selected else "#b03a2e"),
+                                  line_width=(1.0 if not selected else 2.5))
+            if selected:
+                # контур подсветки поверх выбранного объекта
+                self.plotter.add_mesh(pd, style="wireframe", color="#ff6a00",
+                                      line_width=3.0, name=f"sel_{obj._uid}",
+                                      pickable=False)
         try:
             self.plotter.show_grid(color="#9aa1ab")
         except Exception:
@@ -203,6 +212,15 @@ class MainWindow(QMainWindow):
         if obj is not None:
             obj.visible = (item.checkState() == Qt.Checked)
             self._render()
+
+    def _on_list_selection(self):
+        """Синхронизация выделения списка с подсветкой в 3D-виде."""
+        if self._updating:
+            return
+        items = self.list_widget.selectedItems()
+        obj = items[0].data(Qt.UserRole) if items else None
+        self._selected_uid = obj._uid if obj is not None else None
+        self._render()
 
     def _on_lb_press(self, obj, event):
         try:
