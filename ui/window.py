@@ -19,7 +19,8 @@ from pyvistaqt import QtInteractor
 from modeler.core import ModelObject, load_file, save_object, next_color, solid_to_object
 from modeler import ops
 from ui.dialogs import (
-    TransformDialog, BoxDialog, ThreadDialog, GearDialog, trimesh_to_polydata,
+    TransformDialog, BoxDialog, ThreadDialog, GearDialog, HoleDialog,
+    trimesh_to_polydata,
 )
 
 
@@ -33,6 +34,7 @@ class MainWindow(QMainWindow):
         self._uid_counter = itertools.count()
         self._updating = False
         self._selected_uid = None  # uid выделенного объекта (для подсветки в 3D)
+        self._hole_mode = False    # режим «сделать отверстие»
 
         self._build_ui()
         self._build_menu()
@@ -87,6 +89,13 @@ class MainWindow(QMainWindow):
         bool_layout.addWidget(btn_diff)
         bool_layout.addWidget(btn_inter)
         left.addWidget(bool_group)
+
+        tools_group = QGroupBox("Инструменты (по клику на деталь)")
+        tools_layout = QVBoxLayout(tools_group)
+        btn_hole = QPushButton("Отверстие…")
+        btn_hole.clicked.connect(self.start_hole)
+        tools_layout.addWidget(btn_hole)
+        left.addWidget(tools_group)
 
         gen_group = QGroupBox("Генераторы (с живым предпросмотром)")
         gen_layout = QVBoxLayout(gen_group)
@@ -169,23 +178,19 @@ class MainWindow(QMainWindow):
             pd = trimesh_to_polydata(obj.mesh)
             selected = (obj._uid == self._selected_uid)
             self.plotter.add_mesh(pd, color=obj.color, name=str(obj._uid),
-                                  smooth_shading=False, show_edges=True,
-                                  edge_color=("#4a5058" if not selected else "#b03a2e"),
-                                  line_width=(1.0 if not selected else 2.5))
-            if selected:
-                # контур подсветки поверх выбранного объекта
-                self.plotter.add_mesh(pd, style="wireframe", color="#ff6a00",
-                                      line_width=3.0, name=f"sel_{obj._uid}",
-                                      pickable=False)
-        try:
-            self.plotter.show_grid(color="#9aa1ab")
-        except Exception:
-            pass
-        try:
-            self.plotter.add_floor(color="#b3bac2", line_width=1, pad=10,
-                                   reset_camera=False, opacity=1.0)
-        except Exception:
-            pass
+                                  smooth_shading=False, show_edges=False)
+            # чистый контур по резким рёбрам (а не по всей триангуляции)
+            edges = pd.extract_feature_edges(
+                feature_angle=30, boundary_edges=True, feature_edges=True,
+                manifold_edges=False, non_manifold_edges=False, clear_data=True)
+            if edges.n_cells > 0:
+                self.plotter.add_mesh(
+                    edges,
+                    color=("#ff6a00" if selected else "#4a5058"),
+                    line_width=(3.0 if selected else 1.0),
+                    name=(f"sel_{obj._uid}" if selected else f"e_{obj._uid}"),
+                    pickable=False)
+        self._add_grid()
         self.plotter.reset_camera()
         if cam is not None:
             try:
@@ -193,6 +198,29 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         self.plotter.render()
+
+    def _add_grid(self):
+        """Тонкая сетка с шагом 10 мм (основные линии каждые 50 мм)."""
+        cell = 10.0
+        try:
+            b = self.plotter.bounds
+            cx, cy = (b[0] + b[1]) / 2, (b[2] + b[3]) / 2
+            half = max((b[1] - b[0]) / 2, (b[3] - b[2]) / 2) * 1.4 + 30
+            half = max(half, 60.0)
+            z = b[4] - 0.5
+        except Exception:
+            cx, cy, half, z = 0.0, 0.0, 100.0, -0.5
+        minor, major = [], []
+        n = int(half // cell)
+        for i in range(-n, n + 1):
+            c = i * cell
+            target = major if i % 5 == 0 else minor
+            target += [[cx - half, cy + c, z], [cx + half, cy + c, z],
+                       [cx + c, cy - half, z], [cx + c, cy + half, z]]
+        if minor:
+            self.plotter.add_lines(np.array(minor), color="#d8dce1", width=1)
+        if major:
+            self.plotter.add_lines(np.array(major), color="#9aa1ab", width=1.5)
 
     def _refresh_list(self):
         self._updating = True
@@ -244,7 +272,7 @@ class MainWindow(QMainWindow):
         self._pick_at(x, y)
 
     def _pick_at(self, x, y):
-        """Пик объекта в точке экрана (x, y) и выделение его в списке."""
+        """Пик объекта в точке экрана (x, y): выделение или операция (отверстие)."""
         try:
             renderer = self.plotter.iren.get_poked_renderer()
         except Exception:
@@ -255,13 +283,47 @@ class MainWindow(QMainWindow):
         picker.Pick(int(x), int(y), 0, renderer)
         actor = picker.GetActor()
         if actor is None:
+            self._hole_mode = False
             self.list_widget.clearSelection()
             return
         for name, a in self.plotter.actors.items():
             if a is actor:
+                if self._hole_mode:
+                    self._hole_mode = False
+                    obj = self._obj_by_name(name)
+                    if obj is not None:
+                        self._do_hole(obj, picker.GetPickPosition(), picker.GetPickNormal())
+                    return
                 self._select_by_name(name)
                 return
+        self._hole_mode = False
         self.list_widget.clearSelection()
+
+    def _obj_by_name(self, name):
+        try:
+            uid = int(name)
+        except (ValueError, TypeError):
+            return None
+        for obj in self.objects:
+            if obj._uid == uid:
+                return obj
+        return None
+
+    def start_hole(self):
+        self._hole_mode = True
+        self._set_status("Кликните на деталь, где нужно отверстие (клик в пустоту — отмена)")
+
+    def _do_hole(self, obj, point, normal):
+        dlg = HoleDialog(self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        try:
+            ops.drill_hole(obj, point, normal, dlg.diameter.value(), dlg.depth.value(),
+                           through=dlg.through.isChecked())
+            self._render()
+            self._set_status(f"Отверстие Ø{dlg.diameter.value():.1f} мм сделано")
+        except Exception as e:
+            self._set_status(f"Не удалось сделать отверстие: {e}", ok=False)
 
     def _select_by_name(self, name):
         try:

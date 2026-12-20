@@ -11,7 +11,7 @@ from trimesh.transformations import (
     concatenate_matrices,
 )
 
-from .core import ModelObject, solid_to_object
+from .core import ModelObject, solid_to_object, solid_to_mesh
 
 
 # ---------------------------------------------------------------------------
@@ -114,3 +114,69 @@ def boolean(a, b, op):
         raise ValueError("Результат пустой (детали, возможно, не пересекаются)")
     name = f"{op}_{a.name}_{b.name}"
     return ModelObject(name, result)
+
+
+# ---------------------------------------------------------------------------
+# Отверстие (сверление по точке на поверхности)
+# ---------------------------------------------------------------------------
+
+def drill_hole(obj, point, normal, diameter, depth, through=False):
+    """Сверлит отверстие в объекте (изменяет его на месте).
+
+    point, normal — точка и нормаль поверхности в месте клика.
+    diameter — диаметр (мм), depth — глубина (мм, при through игнорируется).
+    through — сквозное отверстие на всю деталь.
+    """
+    point = np.asarray(point, dtype=float)
+    normal = np.asarray(normal, dtype=float)
+    n = float(np.linalg.norm(normal))
+    if n < 1e-9:
+        raise ValueError("Не удалось определить направление отверстия")
+    normal = normal / n
+    r = diameter / 2.0
+
+    # для сеток проверяем герметичность заранее (даём понятную ошибку)
+    if obj.solid is None and not obj.mesh.is_watertight:
+        raise ValueError("Деталь негерметична — сначала почините её (или загрузите починенную версию)")
+
+    if through:
+        diag = float(np.linalg.norm(obj.mesh.extents))
+        length = diag * 2.0
+        center = point
+    else:
+        length = depth
+        center = point - normal * (depth / 2.0)
+
+    if obj.solid is not None:
+        # точное сверление для STEP/генераторов
+        plane = bd.Plane(origin=bd.Vector(*center), z_dir=bd.Vector(*normal))
+        cyl = bd.Cylinder(radius=r, height=length).moved(bd.Location(plane))
+        solid = obj.solid - cyl
+        if solid.volume <= 0:
+            raise ValueError("Отверстие полностью удалило деталь")
+        obj.solid = solid
+        obj.mesh = solid_to_mesh(solid)
+    else:
+        # сверление на сетке (STL/3MF) через булеву
+        if not obj.mesh.is_watertight:
+            raise ValueError("Деталь негерметична — сначала почините её (или загрузите починенную версию)")
+        cyl_mesh = trimesh.creation.cylinder(radius=r, height=length, sections=48)
+        z = np.array([0.0, 0.0, 1.0])
+        dot = float(np.dot(z, normal))
+        if dot < 0.999999:
+            if dot > -0.999999:
+                axis = np.cross(z, normal)
+                axis = axis / np.linalg.norm(axis)
+                angle = np.arccos(np.clip(dot, -1.0, 1.0))
+                cyl_mesh.apply_transform(rotation_matrix(angle, axis))
+            else:
+                cyl_mesh.apply_transform(rotation_matrix(np.pi, [1, 0, 0]))
+        cyl_mesh.apply_translation(center)
+        try:
+            result = trimesh.boolean.difference([obj.mesh, cyl_mesh], engine="manifold")
+        except Exception as e:
+            raise ValueError("Не удалось вырезать отверстие (возможно, деталь негерметична): " + str(e))
+        if result is None or len(result.vertices) == 0:
+            raise ValueError("Отверстие не пересекается с деталью или удалило её целиком")
+        obj.mesh = result
+        obj.solid = None

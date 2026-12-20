@@ -252,3 +252,34 @@ class GearDialog(PreviewDialog):
             self.module.value(), int(self.teeth.value()),
             self.thickness.value(), bore_diameter=self.bore.value())
         return [("Шестерня_%dz_m%.2g" % (int(self.teeth.value()), self.module.value()), solid)]
+
+
+# ---------------------------------------------------------------------------
+# Отверстие
+# ---------------------------------------------------------------------------
+
+class HoleDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Отверстие")
+        form = QFormLayout(self)
+
+        def spin(value, dec=2, step=1.0, lo=0.1, hi=1000):
+            s = QDoubleSpinBox()
+            s.setRange(lo, hi); s.setDecimals(dec); s.setSingleStep(step); s.setValue(value)
+            return s
+
+        self.diameter = spin(5.0)
+        self.depth = spin(10.0)
+        self.through = QCheckBox("Насквозь (через всю деталь)")
+        self.through.setChecked(True)
+
+        form.addRow("Диаметр (мм):", self.diameter)
+        form.addRow("Глубина (мм):", self.depth)
+        form.addRow("", self.through)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.Ok).setText("Сделать")
+        form.addRow(buttons)
