@@ -1,0 +1,10 @@
+build123d==0.14.0
+pyvista==0.49.3
+PySide6==6.12.1
+pyvistaqt==0.14.2
+trimesh==5.2.2
+manifold3d==3.5.5
+numpy==2.5.5
+scipy==1.18.1
+vtk==9.7.2
+QtPy==2.4.3
