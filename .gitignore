@@ -1,3 +1,8 @@
 __pycache__/
 *.pyc
 error.log
+
+# временные скрипты и предпросмотры (не в репозитории)
+_*.py
+_*.png
+parts_preview.html
