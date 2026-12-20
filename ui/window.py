@@ -184,12 +184,17 @@ class MainWindow(QMainWindow):
                 feature_angle=30, boundary_edges=True, feature_edges=True,
                 manifold_edges=False, non_manifold_edges=False, clear_data=True)
             if edges.n_cells > 0:
-                self.plotter.add_mesh(
+                edge_actor = self.plotter.add_mesh(
                     edges,
                     color=("#ff6a00" if selected else "#4a5058"),
-                    line_width=(3.0 if selected else 1.0),
+                    line_width=(3.5 if selected else 1.5),
                     name=(f"sel_{obj._uid}" if selected else f"e_{obj._uid}"),
                     pickable=False)
+                # сдвигаем линии к камере, чтобы вертикальные рёбра не сливались с поверхностью
+                try:
+                    edge_actor.mapper.SetResolveCoincidentTopologyToLineOffset()
+                except Exception:
+                    pass
         self._add_grid()
         self.plotter.reset_camera()
         if cam is not None:

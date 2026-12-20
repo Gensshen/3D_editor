@@ -50,6 +50,30 @@ def solid_to_object(name, solid, color=None, tolerance=0.1):
     return ModelObject(name, solid_to_mesh(solid, tolerance), solid=solid, color=color)
 
 
+def repair_mesh(tm):
+    """Пытается сделать негерметичную сетку герметичной (через manifold3d).
+
+    Возвращает новую сетку, либо исходную, если починка не нужна или не удалась.
+    """
+    if tm.is_watertight:
+        return tm
+    try:
+        import manifold3d as mf
+        mesh = mf.Mesh(
+            vert_properties=np.ascontiguousarray(tm.vertices, dtype=np.float64),
+            tri_verts=np.ascontiguousarray(tm.faces, dtype=np.int32))
+        man = mf.Manifold(mesh)
+        out = man.to_mesh()
+        verts = np.asarray(out.vert_properties, dtype=np.float64)
+        tris = np.asarray(out.tri_verts, dtype=np.int32)
+        repaired = trimesh.Trimesh(vertices=verts, faces=tris, process=False)
+        if repaired.is_watertight:
+            return repaired
+    except Exception:
+        pass
+    return tm
+
+
 def load_file(path):
     """Загружает файл (STEP/STL/3MF). Возвращает список ModelObject."""
     ext = os.path.splitext(path)[1].lower()
@@ -64,7 +88,7 @@ def load_file(path):
         tm = trimesh.load(path, force="mesh", process=True)
         if tm is None or len(tm.vertices) == 0:
             raise ValueError("Файл пустой или не читается как сетка")
-        objects.append(ModelObject(base, tm))
+        objects.append(ModelObject(base, repair_mesh(tm)))
 
     elif ext == ".3mf":
         loaded = trimesh.load(path, process=True)
@@ -72,9 +96,9 @@ def load_file(path):
             # 3MF может содержать несколько деталей — загружаем все
             for gname, geom in loaded.geometry.items():
                 if isinstance(geom, trimesh.Trimesh) and len(geom.vertices) > 0:
-                    objects.append(ModelObject(f"{base}_{gname}", geom))
+                    objects.append(ModelObject(f"{base}_{gname}", repair_mesh(geom)))
         elif isinstance(loaded, trimesh.Trimesh) and len(loaded.vertices) > 0:
-            objects.append(ModelObject(base, loaded))
+            objects.append(ModelObject(base, repair_mesh(loaded)))
         else:
             raise ValueError("Не удалось прочитать 3MF")
 
