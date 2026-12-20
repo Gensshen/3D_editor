@@ -4,6 +4,7 @@ import os
 import itertools
 
 import numpy as np
+import vtk
 import pyvista as pv
 
 from PySide6.QtCore import Qt
@@ -117,17 +118,17 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Готово. Откройте модель или создайте новую.")
 
     def _setup_viewport(self):
-        """Сетка-пол, оси, освещение, тени и выделение кликом."""
-        self.plotter.add_axes()
-        self.plotter.enable_anti_aliasing()
+        """Светлая CAD-тема: сетка, пол, освещение, тени и клик-выделение."""
+        self.plotter.background_color = "#e9edf2"
+        self.plotter.add_axes(line_width=2)
 
-        # ключевой свет + мягкая подсветка
+        # освещение (даже без теней модель объёмная)
         try:
-            key = pv.Light(position=(8, 12, 18), focal_point=(0, 0, 0),
-                           light_type="scene", intensity=1.1)
-            self.plotter.add_light(key)
+            self.plotter.add_light(pv.Light(position=(8, 12, 18),
+                                            focal_point=(0, 0, 0),
+                                            light_type="scene", intensity=1.0))
             self.plotter.add_light(pv.Light(position=(-8, -4, -6),
-                                            light_type="scene", intensity=0.35))
+                                            light_type="scene", intensity=0.4))
         except Exception:
             pass
 
@@ -136,13 +137,13 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-        # клик = выделение (перетаскивание = вращение)
+        # клик = выделение (перетаскивание = вращение), вручную через VTK
+        self._press_xy = None
         try:
-            self.plotter.enable_mesh_picking(
-                callback=self._on_pick, show=False, show_message=False,
-                left_clicking=True, color="#66D9FF", line_width=2)
-        except Exception as e:
-            print("picking off:", e)
+            self.plotter.iren.add_observer("LeftButtonPressEvent", self._on_lb_press)
+            self.plotter.iren.add_observer("LeftButtonReleaseEvent", self._on_lb_release)
+        except Exception:
+            pass
 
     def _build_menu(self):
         file_menu = self.menuBar().addMenu("Файл")
@@ -159,16 +160,20 @@ class MainWindow(QMainWindow):
     def _render(self):
         cam = self.plotter.camera_position
         self.plotter.clear()
-        self.plotter.add_axes()
+        self.plotter.add_axes(line_width=2)
         for obj in self.objects:
             if not obj.visible or len(obj.mesh.vertices) == 0:
                 continue
             pd = trimesh_to_polydata(obj.mesh)
-            pd.field_data["uid"] = np.array([obj._uid])
             self.plotter.add_mesh(pd, color=obj.color, name=str(obj._uid),
-                                  smooth_shading=True)
+                                  smooth_shading=False, show_edges=True,
+                                  edge_color="#4a5058", line_width=1.0)
         try:
-            self.plotter.add_floor(color="#4a4d52", line_width=1, pad=10,
+            self.plotter.show_grid(color="#9aa1ab")
+        except Exception:
+            pass
+        try:
+            self.plotter.add_floor(color="#b3bac2", line_width=1, pad=10,
                                    reset_camera=False, opacity=1.0)
         except Exception:
             pass
@@ -199,19 +204,52 @@ class MainWindow(QMainWindow):
             obj.visible = (item.checkState() == Qt.Checked)
             self._render()
 
-    def _on_pick(self, mesh):
-        """Выделение объекта кликом в 3D-виде."""
-        if mesh is None:
-            self.list_widget.clearSelection()
-            return
-        uid = None
+    def _on_lb_press(self, obj, event):
         try:
-            arr = mesh.field_data.get("uid")
-            if arr is not None and len(arr):
-                uid = int(arr[0])
+            self._press_xy = self.plotter.iren.get_event_position()
+        except Exception:
+            self._press_xy = None
+
+    def _on_lb_release(self, obj, event):
+        if self._press_xy is None:
+            return
+        try:
+            x, y = self.plotter.iren.get_event_position()
+        except Exception:
+            self._press_xy = None
+            return
+        dx = x - self._press_xy[0]
+        dy = y - self._press_xy[1]
+        self._press_xy = None
+        if dx * dx + dy * dy > 36:
+            return  # было перетаскивание (вращение), а не клик
+        self._pick_at(x, y)
+
+    def _pick_at(self, x, y):
+        """Пик объекта в точке экрана (x, y) и выделение его в списке."""
+        try:
+            renderer = self.plotter.iren.get_poked_renderer()
         except Exception:
             return
-        if uid is None:
+        if renderer is None:
+            return
+        picker = vtk.vtkCellPicker()
+        picker.Pick(int(x), int(y), 0, renderer)
+        actor = picker.GetActor()
+        if actor is None:
+            self.list_widget.clearSelection()
+            return
+        for name, a in self.plotter.actors.items():
+            if a is actor:
+                self._select_by_name(name)
+                return
+        self.list_widget.clearSelection()
+
+    def _select_by_name(self, name):
+        try:
+            uid = int(name)
+        except (ValueError, TypeError):
+            self.list_widget.clearSelection()
             return
         self.list_widget.clearSelection()
         for i in range(self.list_widget.count()):
